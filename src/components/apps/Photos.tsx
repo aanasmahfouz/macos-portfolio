@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import user from "~/configs/user";
 
 interface Photo {
   id: string;
@@ -10,28 +9,123 @@ interface Photo {
   albums: string[];
   liked?: boolean;
   objectPosition?: string;
+  link?: string;
 }
 
 const FALLBACK_PHOTO = "/img/ui/wallpaper-day.jpg";
 
 const PHOTOS: Photo[] = [
-  { id: "1", url: user.avatar, label: user.name, date: "Jun 1, 2025", albums: ["people"], liked: true, objectPosition: "center 22%" },
-  { id: "2", url: "https://picsum.photos/seed/monufia-delta/400/300", label: "Nile Delta Sunset", date: "May 28, 2025", albums: ["monufia"], liked: true },
-  { id: "3", url: "https://picsum.photos/seed/monufia-shibin/400/300", label: "Shibin El Kom", date: "May 20, 2025", albums: ["monufia"] },
-  { id: "4", url: "https://picsum.photos/seed/monufia-fields/400/300", label: "Monufia Horizon", date: "May 15, 2025", albums: ["monufia"] },
-  { id: "5", url: "https://picsum.photos/seed/monufia-night/400/300", label: "Delta Evening", date: "May 10, 2025", albums: ["monufia"] },
-  { id: "6", url: "https://picsum.photos/seed/toulon-luxe/400/300", label: "Toulon Fragrance", date: "Apr 30, 2025", albums: ["projects"], liked: true },
-  { id: "7", url: "https://picsum.photos/seed/adham-webgl/400/300", label: "Adham WebGL Shaders", date: "Apr 20, 2025", albums: ["projects"] },
-  { id: "8", url: "https://picsum.photos/seed/dev-setup/400/300", label: "Coding Session", date: "Apr 10, 2025", albums: ["projects", "people"] },
-  { id: "9", url: "https://picsum.photos/seed/figpro-ui/400/300", label: "FigPro Canvas", date: "Apr 1, 2025", albums: ["projects"] },
+  // Projects — real live screenshots of Anas Mahfouz's deployed work
+  {
+    id: "proj-toulon",
+    url: "/img/photos/projects/toulon-fragrance.jpg",
+    label: "Toulon Fragrance",
+    date: "Luxury Perfume Store · Private Repo",
+    albums: ["projects"],
+    liked: true,
+    objectPosition: "center top",
+    link: "https://aanasmahfouz-toulon-fragrance.vercel.app/"
+  },
+  {
+    id: "proj-adham",
+    url: "/img/photos/projects/adham-portfolio.jpg",
+    label: "Adham Portfolio",
+    date: "Svelte 5 & Three.js WebGL",
+    albums: ["projects"],
+    liked: true,
+    objectPosition: "center center",
+    link: "https://adham-portfolio-pi.vercel.app"
+  },
+  {
+    id: "proj-town-team",
+    url: "/img/photos/projects/town-team.jpg",
+    label: "Town Team",
+    date: "Interactive Fashion Showcase",
+    albums: ["projects"],
+    objectPosition: "center center",
+    link: "https://town-team-lovat.vercel.app"
+  },
+  {
+    id: "proj-ralph-lauren",
+    url: "/img/photos/projects/ralph-lauren.jpg",
+    label: "Ralph Lauren Experience",
+    date: "Editorial GSAP & ScrollTrigger",
+    albums: ["projects"],
+    objectPosition: "center top",
+    link: "https://ralph-lauren-experience.vercel.app"
+  },
+  {
+    id: "proj-orvante",
+    url: "/img/photos/projects/orvante-agency.jpg",
+    label: "Orvante Agency",
+    date: "Brand & Digital Design Studio",
+    albums: ["projects"],
+    liked: true,
+    objectPosition: "center top",
+    link: "https://orvante-agency.vercel.app"
+  },
+  {
+    id: "proj-leon-vasari",
+    url: "/img/photos/projects/leon-vasari.jpg",
+    label: "Leon Vasari Filmography",
+    date: "3D Interactive VHS Archive",
+    albums: ["projects"],
+    objectPosition: "center center",
+    link: "https://leon-vasari-filmography-tan.vercel.app"
+  },
+  // Egypt — curated real photographs across Egypt
+  {
+    id: "egypt-giza",
+    url: "/img/photos/egypt/giza-pyramids.jpg",
+    label: "Great Pyramid of Giza",
+    date: "Giza, Egypt",
+    albums: ["egypt"],
+    liked: true
+  },
+  {
+    id: "egypt-cairo",
+    url: "/img/photos/egypt/cairo-nile.jpg",
+    label: "Cairo & The Nile at Twilight",
+    date: "Cairo, Egypt",
+    albums: ["egypt"],
+    liked: true
+  },
+  {
+    id: "egypt-aswan",
+    url: "/img/photos/egypt/aswan-nile.jpg",
+    label: "Nile Feluccas at Sunset",
+    date: "Aswan, Egypt",
+    albums: ["egypt"],
+    liked: true
+  },
+  {
+    id: "egypt-alexandria",
+    url: "/img/photos/egypt/alexandria-citadel.jpg",
+    label: "Citadel of Qaitbay",
+    date: "Alexandria, Egypt",
+    albums: ["egypt"]
+  },
+  {
+    id: "egypt-luxor",
+    url: "/img/photos/egypt/luxor-temple.jpg",
+    label: "Luxor Temple Colonnade",
+    date: "Luxor, Egypt",
+    albums: ["egypt"]
+  },
+  {
+    id: "egypt-siwa",
+    url: "/img/photos/egypt/siwa-oasis.jpg",
+    label: "Siwa Oasis Sunset",
+    date: "Siwa, Egypt",
+    albums: ["egypt"]
+  }
 ];
 
 const ALBUMS = [
   { id: "recents", label: "Recents", icon: "i-ph:clock" },
   { id: "favorites", label: "Favourites", icon: "i-ph:heart-fill" },
-  { id: "monufia", label: "Monufia", icon: "i-ph:buildings" },
-  { id: "projects", label: "Projects", icon: "i-ph:laptop" },
-  { id: "people", label: "People", icon: "i-ph:users" },
+  { id: "egypt", label: "Egypt", icon: "i-ph:buildings" },
+  { id: "projects", label: "Projects", icon: "i-ph:laptop" }
 ];
 
 function filterByAlbum(list: Photo[], albumId: string): Photo[] {
@@ -526,6 +620,30 @@ export default function Photos() {
                   style={{ width: "16px", height: "16px", color: viewPhoto.liked ? "var(--system-pink, #FF2D55)" : "rgba(255,255,255,0.7)" }}
                 />
               </button>
+              {viewPhoto.link && (
+                <a
+                  href={viewPhoto.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    background: "rgba(0,122,255,0.28)",
+                    border: "0.5px solid rgba(90,170,255,0.4)",
+                    borderRadius: "8px",
+                    padding: "5px 12px",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    color: "rgba(255,255,255,0.95)",
+                    textDecoration: "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    transition: "background 0.15s ease"
+                  }}
+                >
+                  <span className="i-ph:arrow-up-right" style={{ width: "13px", height: "13px" }} />
+                  Visit
+                </a>
+              )}
               <button
                 onClick={() => setViewPhoto(null)}
                 style={{
