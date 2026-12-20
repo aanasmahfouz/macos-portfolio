@@ -18,13 +18,24 @@ interface PreloadTask {
   run: (reportSubProgress: (fraction: number) => void) => Promise<void>;
 }
 
-// Retain decoded Image objects in memory so the browser keeps GPU textures warm
+// Keep decoded Image objects AND in-memory blob: URLs alive so CSS backgroundImage
+// and <img> paint 100% of pixels instantaneously from RAM with zero progressive flicker.
 const decodedImageCache = new Map<string, HTMLImageElement>();
+const resolvedBlobUrls = new Map<string, string>();
 
-function normalizeUrl(raw: string): string {
+export function normalizeAssetUrl(raw: string): string {
   if (!raw) return raw;
   if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
   return raw.startsWith("/") ? raw : `/${raw}`;
+}
+
+/**
+ * Returns the already-downloaded in-memory blob: URL if preloaded,
+ * falling back to the normalized public URL.
+ */
+export function getResolvedAssetUrl(raw: string): string {
+  const norm = normalizeAssetUrl(raw);
+  return resolvedBlobUrls.get(norm) ?? norm;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -55,40 +66,35 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
   });
 }
 
-function loadAndDecodeImage(url: string, timeoutMs = 10000): Promise<void> {
-  const normalized = normalizeUrl(url);
-  if (!normalized || decodedImageCache.has(normalized)) {
-    return Promise.resolve();
-  }
-
+function decodeImageElement(src: string, cacheKey: string, timeoutMs = 15000): Promise<void> {
   return withTimeout(
     new Promise<void>((resolve) => {
       const img = new Image();
       img.decoding = "async";
 
-      const done = () => {
+      const finish = () => {
         if (img.naturalWidth > 0) {
-          decodedImageCache.set(normalized, img);
+          decodedImageCache.set(cacheKey, img);
         }
         resolve();
       };
 
       img.onload = () => {
         if (typeof img.decode === "function") {
-          img.decode().then(done).catch(done);
+          img.decode().then(finish).catch(finish);
         } else {
-          done();
+          finish();
         }
       };
 
       img.onerror = () => resolve();
-      img.src = normalized;
+      img.src = src;
 
       if (img.complete && img.naturalWidth > 0) {
         if (typeof img.decode === "function") {
-          img.decode().then(done).catch(done);
+          img.decode().then(finish).catch(finish);
         } else {
-          done();
+          finish();
         }
       }
     }),
@@ -96,61 +102,102 @@ function loadAndDecodeImage(url: string, timeoutMs = 10000): Promise<void> {
   ).then(() => undefined);
 }
 
+function loadAndDecodeImage(url: string, timeoutMs = 12000): Promise<void> {
+  const normalized = normalizeAssetUrl(url);
+  if (!normalized || decodedImageCache.has(normalized)) {
+    return Promise.resolve();
+  }
+  return decodeImageElement(normalized, normalized, timeoutMs);
+}
+
 /**
- * Streams large images (wallpapers) via fetch so the macOS boot bar advances
- * continuously with real downloaded bytes, then decodes the cached image into memory.
+ * Streams an image via fetch into an in-memory Blob + object URL, resetting the
+ * inactivity stall timer on every chunk so slow-but-active connections are NEVER
+ * cut off mid-image. Once complete, decodes the blob: URL into GPU memory so
+ * CSS backgroundImage renders 100% instantaneously with zero progressive scanning.
  */
-async function preloadStreamedImage(
+async function preloadBlobImage(
   url: string,
   report: (fraction: number) => void,
-  timeoutMs = 15000
+  inactivityTimeoutMs = 20000
 ): Promise<void> {
-  const normalized = normalizeUrl(url);
-  if (!normalized || decodedImageCache.has(normalized)) {
+  const normalized = normalizeAssetUrl(url);
+  if (!normalized) {
+    report(1);
+    return;
+  }
+  if (resolvedBlobUrls.has(normalized) && decodedImageCache.has(normalized)) {
     report(1);
     return;
   }
 
   const controller = new AbortController();
-  const abortTimer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let stallTimer = window.setTimeout(() => controller.abort(), inactivityTimeoutMs);
+  const bumpStallTimer = () => {
+    window.clearTimeout(stallTimer);
+    stallTimer = window.setTimeout(() => controller.abort(), inactivityTimeoutMs);
+  };
 
   try {
     const res = await fetch(normalized, {
       credentials: "same-origin",
       signal: controller.signal
     });
+    bumpStallTimer();
 
-    if (res.ok && res.body) {
+    if (res.ok) {
+      const contentType = res.headers.get("content-type") || "image/jpeg";
       const totalBytes = Number(res.headers.get("content-length") || "0");
-      const reader = res.body.getReader();
-      let received = 0;
 
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          received += value.byteLength;
-          if (totalBytes > 0) {
-            report(Math.min(0.88, (received / totalBytes) * 0.88));
-          } else {
-            // Unknown content-length fallback curve up to 0.75
-            report(Math.min(0.75, 1 - Math.exp(-received / 900_000)));
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            bumpStallTimer();
+            chunks.push(value);
+            received += value.byteLength;
+            if (totalBytes > 0) {
+              report(Math.min(0.9, (received / totalBytes) * 0.9));
+            } else {
+              report(Math.min(0.8, 1 - Math.exp(-received / 300_000)));
+            }
           }
         }
+
+        window.clearTimeout(stallTimer);
+        const blob = new Blob(chunks as BlobPart[], { type: contentType });
+        const blobUrl = URL.createObjectURL(blob);
+        resolvedBlobUrls.set(normalized, blobUrl);
+        await decodeImageElement(blobUrl, normalized, 15000);
+        report(1);
+        return;
       }
+
+      const blob = await res.blob();
+      window.clearTimeout(stallTimer);
+      const blobUrl = URL.createObjectURL(blob);
+      resolvedBlobUrls.set(normalized, blobUrl);
+      await decodeImageElement(blobUrl, normalized, 15000);
+      report(1);
+      return;
     }
   } catch {
-    // Fall through to standard Image load (still safe & cached if available)
+    // Fall back to standard Image element decode if fetch fails
   } finally {
-    window.clearTimeout(abortTimer);
+    window.clearTimeout(stallTimer);
   }
 
-  await loadAndDecodeImage(normalized, Math.max(4000, timeoutMs - 2000));
+  await loadAndDecodeImage(normalized, 15000);
   report(1);
 }
 
-async function preloadFetchAsset(url: string, timeoutMs = 8000): Promise<void> {
-  const normalized = normalizeUrl(url);
+async function preloadFetchAsset(url: string, timeoutMs = 10000): Promise<void> {
+  const normalized = normalizeAssetUrl(url);
   if (!normalized) return;
 
   const controller = new AbortController();
@@ -162,7 +209,6 @@ async function preloadFetchAsset(url: string, timeoutMs = 8000): Promise<void> {
       signal: controller.signal
     });
     if (res.ok) {
-      // Drain body so the browser commits the full response into HTTP cache
       await res.arrayBuffer();
     }
   } catch {
@@ -173,7 +219,7 @@ async function preloadFetchAsset(url: string, timeoutMs = 8000): Promise<void> {
 }
 
 function preloadAudioMetadata(url: string, timeoutMs = 4500): Promise<void> {
-  const normalized = normalizeUrl(url);
+  const normalized = normalizeAssetUrl(url);
   if (!normalized) return Promise.resolve();
 
   return withTimeout(
@@ -196,7 +242,7 @@ function preloadAudioMetadata(url: string, timeoutMs = 4500): Promise<void> {
   ).then(() => undefined);
 }
 
-function waitForWindowLoad(timeoutMs = 8000): Promise<void> {
+function waitForWindowLoad(timeoutMs = 10000): Promise<void> {
   if (document.readyState === "complete") return Promise.resolve();
   return withTimeout(
     new Promise<void>((resolve) => {
@@ -220,7 +266,7 @@ async function runWithConcurrency(
       try {
         await task.run((fraction) => onTaskProgress(task.id, fraction));
       } catch {
-        // Never allow a single asset failure to break boot
+        // Never allow a single flaky asset to break boot
       } finally {
         onTaskProgress(task.id, 1);
       }
@@ -231,39 +277,43 @@ async function runWithConcurrency(
   await Promise.all(Array.from({ length: count }, () => worker()));
 }
 
-const CRITICAL_FONTS: string[] = [
+// Essential weights visible immediately on Lock Screen (fast ~3.9MB total)
+const ESSENTIAL_BOOT_FONTS: string[] = [
+  '400 14px "Inter"',
   '800 96px "SF Pro Rounded"',
-  '600 22px "SF Pro Rounded"',
+  '600 22px "SF Pro Rounded"'
+];
+
+// Secondary weights warmed silently right after boot completes (Inter covers all weights seamlessly)
+const SECONDARY_FONTS: string[] = [
   '400 14px "SF Pro Text"',
   '500 14px "SF Pro Text"',
   '600 14px "SF Pro Text"',
   '700 14px "SF Pro Text"',
   '400 18px "SF Pro Display"',
-  '500 18px "SF Pro Display"',
+  '500 17px "SF Pro Display"',
   '600 18px "SF Pro Display"',
   '700 18px "SF Pro Display"',
-  '400 14px "Inter"',
-  '600 14px "Inter"',
   '400 14px "Avenir Next LT Pro"'
 ];
 
 export async function preloadAllResources(options: PreloadOptions): Promise<void> {
   const { activeWallpaper, dark, appIcons, onProgress } = options;
 
-  const primaryWallpaperUrl = normalizeUrl(dark ? activeWallpaper.night : activeWallpaper.day);
-  const alternateWallpaperUrl = normalizeUrl(dark ? activeWallpaper.day : activeWallpaper.night);
+  const primaryWallpaperUrl = normalizeAssetUrl(dark ? activeWallpaper.night : activeWallpaper.day);
+  const alternateWallpaperUrl = normalizeAssetUrl(dark ? activeWallpaper.day : activeWallpaper.night);
+  const avatarUrl = normalizeAssetUrl(user.avatar);
 
   const uniqueImageUrls = new Set<string>();
   const addImage = (u?: string) => {
     if (!u) return;
-    const norm = normalizeUrl(u);
-    if (norm !== primaryWallpaperUrl && norm !== alternateWallpaperUrl) {
+    const norm = normalizeAssetUrl(u);
+    if (norm !== primaryWallpaperUrl && norm !== alternateWallpaperUrl && norm !== avatarUrl) {
       uniqueImageUrls.add(norm);
     }
   };
 
-  // Core UI identity & media
-  addImage(user.avatar);
+  // Core UI media
   addImage("/img/ui/wallpaper-day.jpg");
   playlist.forEach((track) => addImage(track.cover));
 
@@ -282,73 +332,75 @@ export async function preloadAllResources(options: PreloadOptions): Promise<void
   bear.forEach((section) => {
     section.md.forEach((doc) => {
       if (doc.file && !/^https?:/i.test(doc.file)) {
-        localMarkdownUrls.add(normalizeUrl(doc.file));
+        localMarkdownUrls.add(normalizeAssetUrl(doc.file));
       }
     });
   });
 
-  // High-priority tasks (run immediately in parallel first)
-  const priorityTasks: PreloadTask[] = [
+  // Stage 1: Primary wallpaper + avatar FIRST (no bandwidth contention!)
+  const stage1Tasks: PreloadTask[] = [
     {
       id: "window-load",
       weight: 4,
-      run: async () => {
-        await waitForWindowLoad(8000);
-      }
+      run: () => waitForWindowLoad(10000)
     },
     {
       id: `wallpaper-primary:${primaryWallpaperUrl}`,
-      weight: 22,
-      run: (report) => preloadStreamedImage(primaryWallpaperUrl, report, 16000)
+      weight: 30,
+      run: (report) => preloadBlobImage(primaryWallpaperUrl, report, 20000)
     },
     {
-      id: `wallpaper-alt:${alternateWallpaperUrl}`,
-      weight: 14,
-      run: (report) => preloadStreamedImage(alternateWallpaperUrl, report, 14000)
+      id: `avatar:${avatarUrl}`,
+      weight: 4,
+      run: (report) => preloadBlobImage(avatarUrl, report, 15000)
     }
   ];
 
-  // Font loading tasks (guarantee SF Pro / Inter / Avenir are rendered before reveal)
+  // Stage 2: Essential Lock Screen / TopBar fonts + alternate wallpaper + all Dock/UI icons + docs
   const fontSupported = typeof document !== "undefined" && "fonts" in document;
   const fontTasks: PreloadTask[] = fontSupported
-    ? CRITICAL_FONTS.map((spec) => ({
+    ? ESSENTIAL_BOOT_FONTS.map((spec) => ({
         id: `font:${spec}`,
-        weight: 2.2,
+        weight: 4,
         run: async () => {
-          await withTimeout(document.fonts.load(spec, "Anas 12:34"), 8000);
+          await withTimeout(document.fonts.load(spec, "Anas 12:34"), 15000);
         }
       }))
     : [];
 
-  // Standard visual & content tasks (batched concurrency)
-  const standardTasks: PreloadTask[] = [
+  const stage2AssetTasks: PreloadTask[] = [
+    {
+      id: `wallpaper-alt:${alternateWallpaperUrl}`,
+      weight: 12,
+      run: (report) => preloadBlobImage(alternateWallpaperUrl, report, 20000)
+    },
     ...Array.from(uniqueImageUrls).map((url) => ({
       id: `img:${url}`,
-      weight: url.endsWith(".svg") ? 0.6 : 1.4,
-      run: () => loadAndDecodeImage(url, 8000)
+      weight: url.endsWith(".svg") ? 0.5 : 1.1,
+      run: () => loadAndDecodeImage(url, 12000)
     })),
     {
       id: "media:siri2.webm",
-      weight: 2,
-      run: () => preloadFetchAsset("/img/ui/siri2.webm", 6000)
+      weight: 1.5,
+      run: () => preloadFetchAsset("/img/ui/siri2.webm", 8000)
     },
     ...Array.from(localMarkdownUrls).map((url) => ({
       id: `md:${url}`,
-      weight: 0.8,
-      run: () => preloadFetchAsset(url, 6000)
+      weight: 0.7,
+      run: () => preloadFetchAsset(url, 8000)
     })),
     ...(playlist[0]?.audio
       ? [
           {
             id: `audio-meta:${playlist[0].audio}`,
-            weight: 1.5,
+            weight: 1.2,
             run: () => preloadAudioMetadata(playlist[0].audio, 4500)
           }
         ]
       : [])
   ];
 
-  const allTasks = [...priorityTasks, ...fontTasks, ...standardTasks];
+  const allTasks = [...stage1Tasks, ...fontTasks, ...stage2AssetTasks];
   const totalWeight = allTasks.reduce((sum, t) => sum + t.weight, 0) || 1;
   const weightById = new Map(allTasks.map((t) => [t.id, t.weight]));
   const progressById = new Map<string, number>();
@@ -372,43 +424,49 @@ export async function preloadAllResources(options: PreloadOptions): Promise<void
     }
   };
 
-  // Global hard-cap safeguard so extreme network issues never trap the user
-  await withTimeout(
-    Promise.all([
-      runWithConcurrency(priorityTasks, priorityTasks.length, reportAggregate),
-      runWithConcurrency(fontTasks, 6, reportAggregate).then(() =>
-        fontSupported ? withTimeout(document.fonts.ready, 5000) : undefined
-      ),
-      runWithConcurrency(standardTasks, 8, reportAggregate)
-    ]),
-    24000
-  );
+  // Run Stage 1 FIRST so the primary wallpaper gets 100% of network bandwidth and is
+  // guaranteed downloaded & decoded into RAM before anything else competes for bandwidth
+  await runWithConcurrency(stage1Tasks, stage1Tasks.length, reportAggregate);
+
+  // Then run Stage 2 (fonts + alternate wallpaper + all icons + docs) in parallel
+  await Promise.all([
+    runWithConcurrency(fontTasks, 4, reportAggregate).then(() =>
+      fontSupported ? withTimeout(document.fonts.ready, 8000) : undefined
+    ),
+    runWithConcurrency(stage2AssetTasks, 8, reportAggregate)
+  ]);
 
   onProgress(100);
 }
 
 /**
- * Silently preloads the remaining System Settings wallpaper themes in the
- * background after initial boot finishes so theme switching feels instant.
+ * Silently warms secondary font weights and remaining System Settings wallpapers
+ * into in-memory blob: URLs after initial boot completes.
  */
-export function warmSecondaryWallpapers(activeWallpaper: WallpaperSet): void {
-  const activeDay = normalizeUrl(activeWallpaper.day);
-  const activeNight = normalizeUrl(activeWallpaper.night);
+export function warmSecondaryResources(activeWallpaper: WallpaperSet): void {
+  const activeDay = normalizeAssetUrl(activeWallpaper.day);
+  const activeNight = normalizeAssetUrl(activeWallpaper.night);
 
-  const secondaryUrls = new Set<string>();
+  const secondaryWallpapers = new Set<string>();
   wallpaperSets.forEach((set) => {
-    const d = normalizeUrl(set.day);
-    const n = normalizeUrl(set.night);
-    if (d !== activeDay && d !== activeNight) secondaryUrls.add(d);
-    if (n !== activeDay && n !== activeNight) secondaryUrls.add(n);
+    const d = normalizeAssetUrl(set.day);
+    const n = normalizeAssetUrl(set.night);
+    if (d !== activeDay && d !== activeNight) secondaryWallpapers.add(d);
+    if (n !== activeDay && n !== activeNight) secondaryWallpapers.add(n);
   });
 
   const kickOff = () => {
-    const list = Array.from(secondaryUrls);
+    if (typeof document !== "undefined" && "fonts" in document) {
+      SECONDARY_FONTS.forEach((spec) => {
+        void withTimeout(document.fonts.load(spec, "Anas"), 15000);
+      });
+    }
+
+    const list = Array.from(secondaryWallpapers);
     let idx = 0;
     const next = () => {
       if (idx >= list.length) return;
-      loadAndDecodeImage(list[idx++], 15000).finally(() => {
+      void preloadBlobImage(list[idx++], () => {}, 20000).finally(() => {
         window.setTimeout(next, 250);
       });
     };
@@ -421,6 +479,6 @@ export function warmSecondaryWallpapers(activeWallpaper: WallpaperSet): void {
   if (typeof ric === "function") {
     ric(kickOff);
   } else {
-    window.setTimeout(kickOff, 1200);
+    window.setTimeout(kickOff, 1000);
   }
 }

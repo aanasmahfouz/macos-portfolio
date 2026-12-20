@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
 import { user } from "~/configs";
+import { getResolvedAssetUrl } from "~/utils/preloader";
 import type { MacActions } from "~/types";
 
 export default function Login(props: MacActions) {
@@ -41,9 +42,9 @@ export default function Login(props: MacActions) {
     <div
       className="size-full login text-center relative overflow-hidden"
       style={{
-        background: `url(${
+        background: `url(${getResolvedAssetUrl(
           dark ? activeWallpaper.night : activeWallpaper.day
-        }) center/cover no-repeat`
+        )}) center/cover no-repeat`
       }}
       onClick={() => !isLoginOpen && setIsLoginOpen(true)}
     >
@@ -83,7 +84,7 @@ export default function Login(props: MacActions) {
               >
                 <img
                   className="rounded-full size-full"
-                  src={user.avatar}
+                  src={getResolvedAssetUrl(user.avatar)}
                   alt={user.name}
                   style={{
                     objectFit: "cover",

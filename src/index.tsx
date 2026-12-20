@@ -9,7 +9,7 @@ import Boot from "~/pages/Boot";
 import Mobile from "~/pages/Mobile";
 import { useWindowSize } from "~/hooks/useWindowSize";
 import { AudioProvider } from "~/context/AudioContext";
-import { preloadAllResources, warmSecondaryWallpapers } from "~/utils/preloader";
+import { getResolvedAssetUrl, preloadAllResources, warmSecondaryResources } from "~/utils/preloader";
 
 import "@unocss/reset/tailwind.css";
 import "uno.css";
@@ -118,7 +118,7 @@ export default function App() {
       if (!cancelled) {
         setAssetsReady(true);
         setBootProgress(100);
-        warmSecondaryWallpapers(activeWallpaper);
+        warmSecondaryResources(activeWallpaper);
       }
     });
 
@@ -130,7 +130,11 @@ export default function App() {
   }, []);
 
   const handleInitialBootComplete = useCallback(() => {
-    setInitialBoot(false);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        setInitialBoot(false);
+      });
+    });
   }, []);
 
   // Trigger brief white bloom flash on login -> desktop transition and unmount after completion
@@ -198,7 +202,7 @@ export default function App() {
             style={{
               position: "absolute",
               inset: 0,
-              backgroundImage: `url(${dark ? activeWallpaper.night : activeWallpaper.day})`,
+              backgroundImage: `url(${getResolvedAssetUrl(dark ? activeWallpaper.night : activeWallpaper.day)})`,
               backgroundSize: "cover",
               backgroundPosition: "center",
               zIndex: 0

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import ContactWidget from "~/components/ContactWidget";
 import { apps } from "~/configs";
 import { minMarginY, isFullScreen } from "~/utils";
+import { getResolvedAssetUrl } from "~/utils/preloader";
 import type { MacActions } from "~/types";
 import DynamicIsland from "~/components/DynamicIsland";
 import NotificationCenter from "~/components/NotificationCenter";
@@ -269,7 +270,7 @@ export default function Desktop(props: MacActions) {
   };
 
   const bgStyle: React.CSSProperties = {
-    backgroundImage: `url(${dark ? activeWallpaper.night : activeWallpaper.day})`,
+    backgroundImage: `url(${getResolvedAssetUrl(dark ? activeWallpaper.night : activeWallpaper.day)})`,
     backgroundSize: "cover",
     backgroundPosition: "center",
     filter: `brightness(${Math.min(100, brightness * 0.5 + 50)}%)`,

@@ -1,6 +1,7 @@
 import React, { useState, useRef } from "react";
 import { apps } from "~/configs";
 import { useStore } from "~/stores";
+import { getResolvedAssetUrl } from "~/utils/preloader";
 import type { MacActions } from "~/types";
 import { AnimatePresence, motion } from "framer-motion";
 import StatusBar from "~/components/mobile/StatusBar";
@@ -52,7 +53,7 @@ export default function Mobile(_props: MacActions) {
   };
 
   const bgStyle: React.CSSProperties = {
-    backgroundImage: `url(${dark ? activeWallpaper.night : activeWallpaper.day})`,
+    backgroundImage: `url(${getResolvedAssetUrl(dark ? activeWallpaper.night : activeWallpaper.day)})`,
     backgroundSize: "cover",
     backgroundPosition: "center",
     filter: `brightness(${Math.min(100, brightness * 0.5 + 50)}%)`,
