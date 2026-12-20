@@ -1,0 +1,11 @@
+*.log
+.DS_Store
+.cache/
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.vercel/
+.playwright-mcp/
+public/wallpapers/Tahoe Day.mov
