@@ -18,6 +18,7 @@ export function useAudio(props: HTMLAudioProps) {
 
   if (ref.current === null && typeof Audio !== "undefined") {
     ref.current = new Audio(props.src);
+    ref.current.preload = "metadata";
   }
 
   const [state, setState] = useState<HTMLAudioState>({

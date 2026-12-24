@@ -611,9 +611,9 @@ export default function ControlCenterMenu({
               <SliderComponent iconClass="i-ph:speaker-high" value={volume} setValue={setVolume} dark={dark} />
             </div>
 
-            <div className="player cc-grid col-span-4 hstack space-x-2.5 py-2 pl-2 pr-4">
+            <div className="player cc-grid col-span-4 hstack space-x-2.5 py-2 pl-2 pr-3">
               <img
-                className="w-12 rounded-lg"
+                className="w-12 h-12 rounded-lg object-cover"
                 src={currentTrack.cover}
                 alt="cover art"
                 style={{ boxShadow: "0 2px 8px rgba(0,0,0,0.2)" }}
@@ -622,12 +622,13 @@ export default function ControlCenterMenu({
                 <div className="font-medium truncate" style={{ fontSize: "12px" }}>{currentTrack.title}</div>
                 <div className="cc-text truncate">{currentTrack.artist}</div>
               </div>
-              <span className="i-ph:skip-forward-fill text-lg cursor-pointer opacity-75 hover:opacity-100" onClick={() => nextTrack()} />
+              <span className="i-ph:skip-back-fill text-base cursor-pointer opacity-75 hover:opacity-100" onClick={() => prevTrack()} />
               {playing ? (
                 <span className="i-ph:pause-fill text-2xl play cursor-pointer" onClick={() => toggleAudio(false)} />
               ) : (
                 <span className="i-ph:play-fill text-2xl pause cursor-pointer" onClick={() => toggleAudio(true)} />
               )}
+              <span className="i-ph:skip-forward-fill text-base cursor-pointer opacity-75 hover:opacity-100" onClick={() => nextTrack()} />
             </div>
 
             <div className="col-span-4 flex-center pt-0.5 pb-0.5">

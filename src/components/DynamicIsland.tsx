@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAudioContext } from "~/context/AudioContext";
 
@@ -17,41 +17,81 @@ interface DynamicIslandProps {
 
 const VALID_TYPES: NotifType[] = ["generic", "music", "appLaunch", "timer"];
 
+const formatTime = (seconds: number): string => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const safe = Math.floor(seconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+};
+
 export default function DynamicIsland(_props: DynamicIslandProps) {
   const [state, setState] = useState<IslandState>("idle");
   const [isHovered, setIsHovered] = useState(false);
+  const [isBarHovered, setIsBarHovered] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [interactionTick, setInteractionTick] = useState(0);
   const [notification, setNotification] = useState<IslandNotif | null>(null);
   const [timerDisplay, setTimerDisplay] = useState("");
-  const [progress, setProgress] = useState(0);
+
   const collapseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notifDismissRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const { audio, audioState, controls, currentTrack, nextTrack } = useAudioContext();
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const isScrubbingRef = useRef(false);
+  const lastScrubEndRef = useRef(0);
 
-  // Track real audio playback progress
+  const { audio, audioState, controls, currentTrack, prevTrack, nextTrack } = useAudioContext();
+
+  // Keep currentTime & duration in sync with the real audio element
   useEffect(() => {
     if (!audio) return;
-    const onTimeUpdate = () => {
-      if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
-        setProgress(Math.min(1, audio.currentTime / audio.duration));
+
+    const syncFromAudio = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+      if (!isScrubbingRef.current) {
+        setCurrentTime(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
       }
     };
-    audio.addEventListener("timeupdate", onTimeUpdate);
-    return () => audio.removeEventListener("timeupdate", onTimeUpdate);
-  }, [audio]);
 
-  // Auto-collapse after expand
+    syncFromAudio();
+    audio.addEventListener("timeupdate", syncFromAudio);
+    audio.addEventListener("loadedmetadata", syncFromAudio);
+    audio.addEventListener("durationchange", syncFromAudio);
+    audio.addEventListener("canplay", syncFromAudio);
+    audio.addEventListener("seeked", syncFromAudio);
+
+    return () => {
+      audio.removeEventListener("timeupdate", syncFromAudio);
+      audio.removeEventListener("loadedmetadata", syncFromAudio);
+      audio.removeEventListener("durationchange", syncFromAudio);
+      audio.removeEventListener("canplay", syncFromAudio);
+      audio.removeEventListener("seeked", syncFromAudio);
+    };
+  }, [audio, currentTrack.id]);
+
+  // Auto-collapse after expand — paused while hovering or scrubbing
   useEffect(() => {
     if (collapseTimeoutRef.current) clearTimeout(collapseTimeoutRef.current);
-    if (state === "expanded" && notification?.type !== "timer") {
+    if (
+      state === "expanded" &&
+      !isHovered &&
+      !isScrubbing &&
+      notification?.type !== "timer"
+    ) {
       collapseTimeoutRef.current = setTimeout(() => {
         setState("compact");
-      }, 5000);
+      }, 6000);
     }
     return () => {
       if (collapseTimeoutRef.current) clearTimeout(collapseTimeoutRef.current);
     };
-  }, [state, notification]);
+  }, [state, notification, isHovered, isScrubbing, interactionTick]);
 
   // Timer countdown display
   useEffect(() => {
@@ -100,7 +140,102 @@ export default function DynamicIsland(_props: DynamicIslandProps) {
     };
   }, []);
 
+  const getEffectiveDuration = useCallback((): number => {
+    if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+      return audio.duration;
+    }
+    return duration;
+  }, [audio, duration]);
+
+  const computeTimeFromClientX = useCallback(
+    (clientX: number): number | null => {
+      const bar = progressBarRef.current;
+      const total = getEffectiveDuration();
+      if (!bar || total <= 0) return null;
+      const rect = bar.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return ratio * total;
+    },
+    [getEffectiveDuration]
+  );
+
+  const commitSeek = useCallback(
+    (targetTime: number) => {
+      const total = getEffectiveDuration();
+      if (!audio || total <= 0) return;
+      const clamped = Math.max(0, Math.min(total, targetTime));
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+      setInteractionTick((t) => t + 1);
+    },
+    [audio, getEffectiveDuration]
+  );
+
+  const handleScrubPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const target = computeTimeFromClientX(e.clientX);
+    if (target === null) return;
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    isScrubbingRef.current = true;
+    setIsScrubbing(true);
+    setScrubTime(target);
+    commitSeek(target);
+  };
+
+  const handleScrubPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbingRef.current) return;
+    e.stopPropagation();
+    const target = computeTimeFromClientX(e.clientX);
+    if (target !== null) {
+      setScrubTime(target);
+      commitSeek(target);
+    }
+  };
+
+  const handleScrubPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbingRef.current) return;
+    e.stopPropagation();
+    const target = computeTimeFromClientX(e.clientX);
+    if (target !== null) {
+      commitSeek(target);
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    isScrubbingRef.current = false;
+    lastScrubEndRef.current = Date.now();
+    setIsScrubbing(false);
+    setScrubTime(null);
+  };
+
+  const handleScrubKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const total = getEffectiveDuration();
+    if (total <= 0) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      commitSeek(currentTime + 5);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      commitSeek(currentTime - 5);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      commitSeek(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      commitSeek(total);
+    }
+  };
+
   const handleClick = () => {
+    // Prevent accidental collapse immediately after releasing a scrub drag
+    if (Date.now() - lastScrubEndRef.current < 250) return;
     if (state === "idle" || state === "compact") {
       setState("expanded");
     } else {
@@ -109,7 +244,7 @@ export default function DynamicIsland(_props: DynamicIslandProps) {
   };
 
   const getWidth = () => {
-    if (state === "expanded") return Math.min(380, (typeof window !== "undefined" ? window.innerWidth : 400) - 24);
+    if (state === "expanded") return Math.min(400, (typeof window !== "undefined" ? window.innerWidth : 420) - 24);
     if (state === "compact" || isHovered) return 180;
     return 126;
   };
@@ -131,11 +266,30 @@ export default function DynamicIsland(_props: DynamicIslandProps) {
     return { icon: icons[notification.type], color: colors[notification.type] };
   };
 
+  const handlePrevTrack = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    prevTrack();
+    setCurrentTime(0);
+    setInteractionTick((t) => t + 1);
+  };
+
   const handleNextTrack = (e: React.MouseEvent) => {
     e.stopPropagation();
     nextTrack();
-    setProgress(0);
+    setCurrentTime(0);
+    setInteractionTick((t) => t + 1);
   };
+
+  const handleTogglePlay = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    void Promise.resolve(controls.toggle(!audioState.playing)).catch(() => {});
+    setInteractionTick((t) => t + 1);
+  };
+
+  const displayTime = isScrubbing && scrubTime !== null ? scrubTime : currentTime;
+  const totalDuration = getEffectiveDuration();
+  const progressRatio = totalDuration > 0 ? Math.max(0, Math.min(1, displayTime / totalDuration)) : 0;
+  const scrubberActive = isBarHovered || isScrubbing;
 
   return (
     <div
@@ -235,23 +389,74 @@ export default function DynamicIsland(_props: DynamicIslandProps) {
                   <div className="flex items-center gap-3">
                     <img
                       src={currentTrack.cover}
-                      alt="album"
-                      style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover" }}
+                      alt={currentTrack.title}
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 9,
+                        objectFit: "cover",
+                        flexShrink: 0,
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        boxShadow: "0 2px 8px rgba(0,0,0,0.45)"
+                      }}
                     />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ color: "white", fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <div
+                        style={{
+                          color: "white",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis"
+                        }}
+                      >
                         {currentTrack.title}
                       </div>
-                      <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{currentTrack.artist}</div>
+                      <div
+                        style={{
+                          color: "rgba(255,255,255,0.55)",
+                          fontSize: 11,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis"
+                        }}
+                      >
+                        {currentTrack.artist}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1" style={{ flexShrink: 0 }}>
+                      <button
+                        aria-label="Previous track"
+                        title="Previous track"
+                        onClick={handlePrevTrack}
+                        className="opacity-85 hover:opacity-100 active:scale-90 transition"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "white",
+                          cursor: "pointer",
+                          padding: 5,
+                          display: "flex",
+                          alignItems: "center"
+                        }}
+                      >
+                        <span className="i-ph:skip-back-fill text-base" />
+                      </button>
                       <button
                         aria-label={audioState.playing ? "Pause" : "Play"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          controls.toggle(!audioState.playing);
+                        title={audioState.playing ? "Pause" : "Play"}
+                        onClick={handleTogglePlay}
+                        className="opacity-95 hover:opacity-100 active:scale-90 transition"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "white",
+                          cursor: "pointer",
+                          padding: 5,
+                          display: "flex",
+                          alignItems: "center"
                         }}
-                        style={{ background: "none", border: "none", color: "white", cursor: "pointer", padding: 4, display: "flex", alignItems: "center" }}
                       >
                         {audioState.playing ? (
                           <span className="i-ph:pause-fill text-xl" />
@@ -261,24 +466,123 @@ export default function DynamicIsland(_props: DynamicIslandProps) {
                       </button>
                       <button
                         aria-label="Next track"
+                        title="Next track"
                         onClick={handleNextTrack}
-                        style={{ background: "none", border: "none", color: "white", cursor: "pointer", padding: 4, display: "flex", alignItems: "center" }}
+                        className="opacity-85 hover:opacity-100 active:scale-90 transition"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "white",
+                          cursor: "pointer",
+                          padding: 5,
+                          display: "flex",
+                          alignItems: "center"
+                        }}
                       >
                         <span className="i-ph:skip-forward-fill text-base" />
                       </button>
                     </div>
                   </div>
-                  {/* Progress bar */}
-                  <div style={{ width: "100%", height: 3, borderRadius: 2, background: "rgba(255,255,255,0.15)", overflow: "hidden" }}>
-                    <div
+
+                  {/* Interactive click + drag seek bar with live timestamps */}
+                  <div
+                    className="flex items-center gap-2 select-none"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span
                       style={{
-                        height: "100%",
-                        width: `${Math.max(4, progress * 100)}%`,
-                        borderRadius: 2,
-                        background: "var(--accent-green)",
-                        transition: "width 0.25s linear"
+                        color: "rgba(255,255,255,0.55)",
+                        fontSize: 10,
+                        fontWeight: 500,
+                        fontVariantNumeric: "tabular-nums",
+                        minWidth: 28,
+                        textAlign: "left"
                       }}
-                    />
+                    >
+                      {formatTime(displayTime)}
+                    </span>
+
+                    <div
+                      ref={progressBarRef}
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="Seek audio position"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.round(totalDuration)}
+                      aria-valuenow={Math.round(displayTime)}
+                      onPointerEnter={() => setIsBarHovered(true)}
+                      onPointerLeave={() => setIsBarHovered(false)}
+                      onPointerDown={handleScrubPointerDown}
+                      onPointerMove={handleScrubPointerMove}
+                      onPointerUp={handleScrubPointerEnd}
+                      onPointerCancel={handleScrubPointerEnd}
+                      onKeyDown={handleScrubKeyDown}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        flex: 1,
+                        padding: "7px 0",
+                        cursor: isScrubbing ? "grabbing" : "pointer",
+                        touchAction: "none",
+                        display: "flex",
+                        alignItems: "center",
+                        outline: "none"
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: "relative",
+                          width: "100%",
+                          height: scrubberActive ? 6 : 4,
+                          borderRadius: 999,
+                          background: "rgba(255,255,255,0.18)",
+                          transition: "height 0.15s ease"
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            bottom: 0,
+                            width: `${progressRatio * 100}%`,
+                            borderRadius: 999,
+                            background: "var(--accent-green)",
+                            transition: isScrubbing ? "none" : "width 0.12s linear"
+                          }}
+                        />
+                        <div
+                          style={{
+                            position: "absolute",
+                            top: "50%",
+                            left: `${progressRatio * 100}%`,
+                            width: 11,
+                            height: 11,
+                            borderRadius: "50%",
+                            background: "#ffffff",
+                            boxShadow: "0 1px 4px rgba(0,0,0,0.65)",
+                            transform: `translate(-50%, -50%) scale(${scrubberActive ? 1 : 0})`,
+                            opacity: scrubberActive ? 1 : 0,
+                            transition: isScrubbing
+                              ? "transform 0.12s ease, opacity 0.12s ease"
+                              : "left 0.12s linear, transform 0.15s ease, opacity 0.15s ease",
+                            pointerEvents: "none"
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <span
+                      style={{
+                        color: "rgba(255,255,255,0.55)",
+                        fontSize: 10,
+                        fontWeight: 500,
+                        fontVariantNumeric: "tabular-nums",
+                        minWidth: 28,
+                        textAlign: "right"
+                      }}
+                    >
+                      {totalDuration > 0 ? formatTime(totalDuration) : "--:--"}
+                    </span>
                   </div>
                 </div>
               )}

@@ -100,11 +100,23 @@
 }
 
 .bear .markdown img {
-  @apply inline-block;
+  @apply inline-block mr-1.5 mb-1.5 rounded;
+}
+
+.bear .markdown blockquote {
+  @apply mt-6 pl-4 py-1 border-l-3 border-red-500/70 text-sm text-c-600;
+}
+
+.bear .markdown blockquote p {
+  @apply mt-0;
 }
 
 .bear .markdown table {
-  @apply mt-4 block w-full overflow-auto;
+  @apply mt-4 block w-full overflow-auto text-sm;
+}
+
+.bear .markdown table th {
+  @apply font-semibold bg-c-100/70 text-left;
 }
 
 .bear .markdown table td,

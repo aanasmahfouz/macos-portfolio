@@ -15,10 +15,10 @@ const bear: BearData[] = [
       },
       {
         id: "github-stats",
-        title: "GitHub Stats",
+        title: "Engineering & GitHub",
         file: "markdown/github-stats.md",
         icon: "i-fa6-brands:github",
-        excerpt: "Stats and top languages from my GitHub account @aanasmahfouz."
+        excerpt: "Language breakdown, production architecture & shipped builds for @aanasmahfouz."
       },
       {
         id: "about-site",
